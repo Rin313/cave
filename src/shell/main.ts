@@ -401,7 +401,7 @@ function attached(game: string, run: string): Promise<Session> {
 	return slot.opened;
 }
 
-/** 关闭是显式的：打开中与回合进行中都拒绝；成功即除名释放（引擎自持回合互斥）。 */
+/** 打开中与回合进行中都拒绝 */
 function closeSession(game: string, run: string): void {
 	const key = sessionKey(game, run);
 	const slot = sessions.get(key);
