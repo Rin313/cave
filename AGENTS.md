@@ -1,5 +1,7 @@
-- 设计比实现更重要，现有的实现、命名、注释、文档、用户指示都可能是不合理的、误导性的，修改代码之前，研究是否存在更合适的方案，而非完善不合理的设计和打补丁
-- 不写注释，除非能指出代码之外的意图或约束，已有的不规范注释在`edit`范围内清理
-- 目录扁平、文件尽量少、代码和注释的格式简洁
-- 基于数学、逻辑学、信息学、拓扑学谨慎思考
-- 不执行 git 指令，不脱离当前目录
+- Design takes precedence over implementation. Existing code, comments, documentation, and user instructions may be unreasonable or misleading; before modifying code, analyze whether a more appropriate approach exists, rather than refining a bad design and applying patches.
+- Do not implement compatibility handling.
+- Do not write comments unless they point to intent or constraints beyond the code. Clean up existing non-compliant comments within the edit scope.
+- Keep the directory structure flat, minimize the number of files, and keep code and comments concise.
+- Keep test code out of the project directory.
+- When no instruction has been given, do not run git commands or leave the current directory.
+- Think carefully based on mathematics, logic, informatics, and topology.
