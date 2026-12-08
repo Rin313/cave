@@ -32,7 +32,7 @@ type SessionHandle = Awaited<ReturnType<typeof createAgentSession>>["session"];
 
 export interface ActOutcome {
 	steps: Commit[];
-	/** 回合变更行与新增呈现：与工具结果同源，一次投影。 */
+	/** 回合变更行：与工具结果同源，一次投影 */
 	lines: string[];
 	reveals: (Card | Handle)[];
 	/** 模型侧叙述，可空 */
@@ -405,6 +405,7 @@ function buildActTool(def: GameDef, sim: Simulation, run: RunState) {
 		name: "act",
 		label: "act",
 		description,
+		executionMode: "sequential",
 		parameters: {
 			type: "object",
 			properties: {
