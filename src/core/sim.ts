@@ -546,11 +546,11 @@ function integrityProblems(def: GameDef, world: World): string | null {
 	const ids = new Set<string>();
 	for (const e of world.entities) {
 		if (e === null || typeof e !== "object" || Array.isArray(e)) return "integrity: entity must be a record";
+		if (typeof e.id !== "string" || e.id === "") return "integrity: entity id must be non-empty string";
 		ids.add(e.id);
 	}
 	if (ids.size !== world.entities.length) return "integrity: duplicate entity ids";
 	for (const e of world.entities) {
-		if (typeof e.id !== "string" || e.id === "") return "integrity: entity id must be non-empty string";
 		for (const k of Object.keys(e)) {
 			if (k !== "id" && k !== "props") return `integrity: ${e.id}.${k} is not part of the entity shape`;
 		}
@@ -608,7 +608,7 @@ export interface Access {
 /** 一个提交边界的求值：披露谓词、可显示谓词、可见/可指称/已知域与格命名。由世界即时求值，不入账；命名只被呈现消费。 */
 export interface FieldView {
 	sees: (cell: Addr) => boolean;
-	/** 结构化显示的唯一判据：有名 ∧ 披露；顶点名恒在，故退化为披露。 */
+	/** 显示判据：有名 ∧ 披露；顶点名恒在，故退化为披露。 */
 	present: (cell: Addr) => boolean;
 	visible: Set<string>;
 	referable: Set<string>;
