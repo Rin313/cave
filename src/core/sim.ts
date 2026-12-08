@@ -56,6 +56,10 @@ export type EdgeAddr = { cell: "edge"; from: string; to: string; type: string };
 export type SlotAddr = PropAddr | EdgeAddr;
 export type Addr = VertexAddr | SlotAddr;
 
+/** 格态：坐标 × 本侧值；null 即缺席，值可与边界 World 的同址值不同。 */
+export type VertexState = VertexAddr & { value: Entity | null };
+export type CellState = VertexState | (SlotAddr & { value: Payload });
+
 /** δ：绝对写，后态自含；顶点格的 id 取自 next 或自身 */
 export type Delta =
 	| { cell: "vertex"; next: Entity }
@@ -456,10 +460,10 @@ export interface GameDef {
 	relTypes?: Record<string, SlotDef>;
 	/** 每 act 后按声明序以空参调用一次，后一条看得见前一条的后果。 */
 	hooks?: HookDef[];
-	/** 视角：访问结构（格级披露 × 实体级可指称）；缺省全见、可指称即顶点披露。 */
+	/** 视角：访问结构（格态披露 × 实体级可指称）；缺省全见、可指称即顶点披露。 */
 	perspective?: (world: World) => Partial<Access>;
-	/** 格命名：非空 token 即有名，null 即无名；空串是缺陷（抛）；顶点无名回落 id。缺省实现（顶点 id、属性/边 label）作为第二参数传入；声明即接管，可委托 base。 */
-	name?: (world: World, base: (cell: Addr) => string | null) => (cell: Addr) => string | null;
+	/** 格态命名：world 是边界读态；格态携带本侧权威值；null 无名、顶点回落 id、空串缺陷。base 为注册表缺省，可委托或接管。 */
+	name?: (world: World, base: (state: CellState) => string | null) => (state: CellState) => string | null;
 	/** 近况选择：收全账本记录（账本序、已冻结）与缺省选择 base，返回记录子序列（须取自传入记录且保持账本序）。 */
 	recent?: (records: readonly ChronicleEntry[], base: readonly ChronicleEntry[]) => readonly ChronicleEntry[];
 	/** 缺省近况选择的窗口大小（回合记录数）；recent 缺席时必填，recent 在时作为 base 的参数（缺省即 base = 全量记录）。 */
@@ -599,24 +603,24 @@ export type Handle = {
 	name: string;
 };
 
-/** 视角的访问结构：格级披露（sees，缺席格同样求值）与实体级可指称（refers）；两轴独立，H = P ∪ Ref。 */
+/** 视角的访问结构：格态披露（sees，缺席格态同样求值）与实体级可指称（refers）；两轴独立，H = P ∪ Ref。 */
 export interface Access {
-	sees: (cell: Addr) => boolean;
+	sees: (state: CellState) => boolean;
 	refers: (e: Entity) => boolean;
 }
 
-/** 一个提交边界的求值：披露谓词、可显示谓词、可见/可指称/已知域与格命名。由世界即时求值，不入账；命名只被呈现消费。 */
+/** 一个提交边界的求值：披露谓词、可显示谓词、可见/可指称/已知域与格态命名。由世界即时求值，不入账；命名只被呈现消费。 */
 export interface FieldView {
-	sees: (cell: Addr) => boolean;
-	/** 显示判据：有名 ∧ 披露；顶点名恒在，故退化为披露。 */
-	present: (cell: Addr) => boolean;
+	sees: (state: CellState) => boolean;
+	/** 显示判据：披露 ∧（缺席 ∨ 有名）；状态视图基座只传在场格态。 */
+	present: (state: CellState) => boolean;
 	visible: Set<string>;
 	referable: Set<string>;
 	known: Set<string>;
 	/** 顶点名恒在（无名折为 id）；属性/边无名即 null。 */
 	name: {
-		(cell: VertexAddr): string;
-		(cell: Addr): string | null;
+		(state: VertexState): string;
+		(state: CellState): string | null;
 	};
 }
 
@@ -796,11 +800,17 @@ export function denialReasonText(denial: Denial): string {
 type Face = (id: string) => string;
 
 /** 域外不触命名（回落 id 只是指称句柄的底），故未知者的名字不经任何行文泄漏。 */
-function faceAt(field: FieldView, id: string): string {
-	return field.known.has(id) ? field.name({ cell: "vertex", id }) : id;
+function faceAt(field: FieldView, id: string, e: Entity | null): string {
+	return field.known.has(id) ? field.name({ cell: "vertex", id, value: e }) : id;
 }
 
-function renderValue(face: Face, v: Payload, isRef: boolean): string {
+function presentationOf(field: Pick<FieldView, "sees" | "name">, state: CellState): { name: string | null; present: boolean } {
+	const disclosed = field.sees(state);
+	const name = disclosed ? field.name(state) : null;
+	return { name, present: disclosed && (state.value === null || name !== null) };
+}
+
+function renderValue(face: Face, v: Value, isRef: boolean): string {
 	if (!isRef) return String(v);
 	return seq(v).map((item) => (typeof item === "string" ? face(item) : String(item))).join(", ");
 }
@@ -869,30 +879,28 @@ function refsWithin(d: SlotDef | undefined, v: Value, vis: ReadonlySet<string>):
 	return true;
 }
 
-function fmtChange(sim: Simulation, c: Change, face: Face, sides: { prev: boolean; next: boolean }, name: string): string {
-	const val = (v: Payload, ok: boolean, isRef: boolean): string => (ok ? renderValue(face, v, isRef) : "?");
-	if (c.cell === "vertex") return `${c.next === null ? "-" : "+"} ${face(c.next === null ? c.prev.id : c.next.id)}`;
-	if (c.cell === "edge") {
-		const ref = slotDef(sim.def, c)?.type === "ref";
-		return `${face(c.from)}.${name}.${face(c.to)}: ${val(c.prev, sides.prev, ref)} → ${val(c.next, sides.next, ref)}`;
+/** 记录侧格态：值以记录为准，所在提交边界只提供知识与视角。 */
+function stateOf(c: Change, side: "prev" | "next"): CellState {
+	switch (c.cell) {
+		case "vertex": return { cell: "vertex", id: c.next === null ? c.prev.id : c.next.id, value: c[side] };
+		case "prop": return { cell: "prop", entity: c.entity, prop: c.prop, value: c[side] };
+		case "edge": return { cell: "edge", from: c.from, to: c.to, type: c.type, value: c[side] };
 	}
+}
+
+function fmtChange(sim: Simulation, c: Change, face: Face, sides: { prev: boolean; next: boolean }, name: string): string {
+	const val = (v: Payload, ok: boolean, isRef: boolean): string => (ok ? (v === null ? "⊥" : renderValue(face, v, isRef)) : "?");
+	if (c.cell === "vertex") return `${c.next === null ? "-" : "+"} ${face(c.next === null ? c.prev.id : c.next.id)}`;
 	const ref = slotDef(sim.def, c)?.type === "ref";
-	return `${face(c.entity)}.${name}: ${val(c.prev, sides.prev, ref)} → ${val(c.next, sides.next, ref)}`;
+	const subject = c.cell === "edge" ? `${face(c.from)}.${name}.${face(c.to)}` : `${face(c.entity)}.${name}`;
+	return `${subject}: ${val(c.prev, sides.prev, ref)} → ${val(c.next, sides.next, ref)}`;
 }
 
 /** 指称集对渲染封闭——凡行铸出的同一性皆指称（prop 行主语在内），未披露侧不数；判定不触命名。 */
 function referentsOf(sim: Simulation, c: Change, sides: { prev: boolean; next: boolean }): string[] {
 	if (c.cell === "vertex") return [c.next === null ? c.prev.id : c.next.id];
-	if (c.cell === "edge") {
-		const out = [c.from, c.to];
-		if (slotDef(sim.def, c)?.type === "ref") {
-			if (sides.prev) out.push(...valueIds(c.prev, true));
-			if (sides.next) out.push(...valueIds(c.next, true));
-		}
-		return out;
-	}
 	const ref = slotDef(sim.def, c)?.type === "ref";
-	const out: string[] = [c.entity];
+	const out = c.cell === "edge" ? [c.from, c.to] : [c.entity];
 	if (sides.prev) out.push(...valueIds(c.prev, ref));
 	if (sides.next) out.push(...valueIds(c.next, ref));
 	return out;
@@ -921,29 +929,26 @@ export function spineLines(sim: Simulation, steps: readonly Commit[], worldAfter
 		const b = sim.fieldView(before);
 		const a = sim.fieldView(after);
 		// 跨边界脸查询：两侧已知域之并，域内取顶点 token（后态优先），域外不触命名
-		const face = (id: string): string => faceAt(a.known.has(id) ? a : b, id);
+		const face = (id: string): string => a.known.has(id)
+			? faceAt(a, id, entity(after, id) ?? null)
+			: faceAt(b, id, entity(before, id) ?? null);
 		const field = new Set([...b.known, ...a.known]);
 		// 改名是投影：一步内顶点 token 变化且两端皆在已知域（才有名可换），不为源属性的无名所滤
 		const renames: string[] = [];
 		for (const id of a.known) {
 			if (!b.known.has(id)) continue;
-			const prev = b.name({ cell: "vertex", id });
-			const next = a.name({ cell: "vertex", id });
+			const prev = b.name({ cell: "vertex", id, value: entity(before, id) ?? null });
+			const next = a.name({ cell: "vertex", id, value: entity(after, id) ?? null });
 			if (prev !== next) renames.push(`~ ${prev} → ${next}`);
 		}
-		const cellOf = (c: Change): Addr => (c.cell === "vertex" ? { cell: "vertex", id: c.next === null ? c.prev.id : c.next.id } : c);
-		// 每侧可显示 ⇔ 该边界对变更格有名且披露（缺席格与在场格同过一门）；格名一次求值，行名后态优先
-		const sidesOf = (c: Change): { prev: boolean; next: boolean; name: string | null } => {
-			const cell = cellOf(c);
-			const bn = b.name(cell);
-			const an = a.name(cell);
-			return { prev: bn !== null && b.sees(cell), next: an !== null && a.sees(cell), name: an ?? bn };
-		};
 		const changeLine = (c: Change): string | null => {
-			const sides = sidesOf(c);
+			const beforeSide = presentationOf(b, stateOf(c, "prev"));
+			const afterSide = presentationOf(a, stateOf(c, "next"));
+			const sides = { prev: beforeSide.present, next: afterSide.present };
 			if (!sides.prev && !sides.next) return null;
 			if (!referentsOf(sim, c, sides).every((r) => field.has(r))) return null;
-			return sides.name === null ? null : fmtChange(sim, c, face, sides, sides.name);
+			const name = afterSide.name ?? beforeSide.name;
+			return name === null ? null : fmtChange(sim, c, face, sides, name);
 		};
 		return { face, renames, changeLine };
 	};
@@ -1097,7 +1102,7 @@ export class Simulation {
 	}
 
 	/** 视角求值：作者钩子给访问结构，缺省全见、可指称即顶点披露；三域由此派生，门与投影分路。 */
-	private boundary(world: World): { sees: (cell: Addr) => boolean; visible: Set<string>; referable: Set<string>; known: Set<string> } {
+	private boundary(world: World): { sees: (state: CellState) => boolean; visible: Set<string>; referable: Set<string>; known: Set<string> } {
 		const raw: unknown = this.def.perspective === undefined ? {} : this.def.perspective(world);
 		if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error("GameDef.perspective 须返回访问结构 { sees?, refers? }");
 		const spec = raw as Partial<Access>;
@@ -1105,53 +1110,52 @@ export class Simulation {
 			if (k !== "sees" && k !== "refers") throw new Error(`GameDef.perspective 不接受字段「${k}」（访问结构：sees/refers）`);
 		}
 		const sees = spec.sees ?? (() => true);
-		if (typeof sees !== "function") throw new Error("GameDef.perspective.sees 须为格谓词");
-		const refers = spec.refers ?? ((e: Entity): boolean => sees({ cell: "vertex", id: e.id }));
+		if (typeof sees !== "function") throw new Error("GameDef.perspective.sees 须为格态谓词");
+		const refers = spec.refers ?? ((e: Entity): boolean => sees({ cell: "vertex", id: e.id, value: e }));
 		if (typeof refers !== "function") throw new Error("GameDef.perspective.refers 须为实体谓词");
 		const visible = new Set<string>();
 		const refs = new Set<string>();
 		for (const e of world.entities) {
-			if (sees({ cell: "vertex", id: e.id })) visible.add(e.id);
+			if (sees({ cell: "vertex", id: e.id, value: e })) visible.add(e.id);
 			if (refers(e)) refs.add(e.id);
 		}
 		return { sees, visible, referable: refs, known: new Set([...visible, ...refs]) };
 	}
 
 	/** 注册表缺省命名：顶点 id；属性 label（缺席/null 即无名）；边 label（缺席即 τ、null 即无名）。作为 base 交给作者钩子。 */
-	private defaultNaming(): (cell: Addr) => string | null {
-		return (cell) => {
-			switch (cell.cell) {
-				case "vertex": return cell.id;
-				case "prop": return this.def.props?.[cell.prop]?.label ?? null;
+	private defaultNaming(): (state: CellState) => string | null {
+		return (state) => {
+			switch (state.cell) {
+				case "vertex": return state.id;
+				case "prop": return this.def.props?.[state.prop]?.label ?? null;
 				case "edge": {
-					const label = this.def.relTypes?.[cell.type]?.label;
-					return label === undefined ? cell.type : label;
+					const label = this.def.relTypes?.[state.type]?.label;
+					return label === undefined ? state.type : label;
 				}
 			}
 		};
 	}
 
-	/** 格命名：作者钩子收缺省实现，可委托或接管；顶点无名回落 id，属性/边无名即 null；声明即全函数，返回域外即缺陷。 */
+	/** 格态命名：作者钩子收缺省实现，可委托或接管；顶点无名回落 id，属性/边无名即 null；声明即全函数，返回域外即缺陷。 */
 	private naming(world: World): FieldView["name"] {
 		const base = this.defaultNaming();
 		const hook = this.def.name === undefined ? base : this.def.name(world, base);
 		if (typeof hook !== "function") throw new Error("GameDef.name 须返回命名函数");
-		function lookup(cell: VertexAddr): string;
-		function lookup(cell: Addr): string | null;
-		function lookup(cell: Addr): string | null {
-			const token = hook(cell);
-			if (token === null) return cell.cell === "vertex" ? cell.id : null;
+		function lookup(state: VertexState): string;
+		function lookup(state: CellState): string | null;
+		function lookup(state: CellState): string | null {
+			const token = hook(state);
+			if (token === null) return state.cell === "vertex" ? state.id : null;
 			if (typeof token !== "string" || token === "") throw new Error(`GameDef.name 须返回非空 token 或 null，得到 ${JSON.stringify(token)}`);
 			return token;
 		}
 		return lookup;
 	}
 
-	/** 提交边界的求值：披露＋三个域＋格命名＋可显示谓词；脸由命名在已知域上即时求值，不物化。 */
+	/** 提交边界的求值：披露＋三个域＋格态命名＋可显示谓词；脸由命名在已知域上即时求值，不物化。 */
 	fieldView(world: World = this.readState()): FieldView {
-		const field = this.boundary(world);
-		const name = this.naming(world);
-		return { ...field, name, present: (cell) => name(cell) !== null && field.sees(cell) };
+		const field = { ...this.boundary(world), name: this.naming(world) };
+		return { ...field, present: (state) => presentationOf(field, state).present };
 	}
 
 	/** 一切 def 侧钩子与提交回滚共用的冻结读态。 */
@@ -1402,15 +1406,15 @@ export class Simulation {
 
 	/** 闭合基座：可见者出卡，可指称而不可见者出句柄（known）；关系过名字、披露与闭包（H）。 */
 	private viewBase(w: World, field: FieldView): ViewBase {
-		const entities = w.entities.filter((e) => field.visible.has(e.id)).map((e) => this.cardOf(e, field, faceAt(field, e.id)));
-		const known = w.entities.filter((e) => !field.visible.has(e.id) && field.referable.has(e.id)).map((e): Handle => ({ id: e.id, name: faceAt(field, e.id) }));
+		const entities = w.entities.filter((e) => field.visible.has(e.id)).map((e) => this.cardOf(e, field, faceAt(field, e.id, e)));
+		const known = w.entities.filter((e) => !field.visible.has(e.id) && field.referable.has(e.id)).map((e): Handle => ({ id: e.id, name: faceAt(field, e.id, e) }));
 		const relations = w.relations
 			.filter((r) => {
-				const cell: EdgeAddr = { cell: "edge", from: r.from, to: r.to, type: r.type };
+				const state: CellState = { cell: "edge", from: r.from, to: r.to, type: r.type, value: r.value };
 				const rd = this.def.relTypes?.[r.type];
-				return field.present(cell) && field.known.has(r.from) && field.known.has(r.to) && refsWithin(rd, r.value, field.known);
+				return field.present(state) && field.known.has(r.from) && field.known.has(r.to) && refsWithin(rd, r.value, field.known);
 			})
-			.map((r) => ({ from: r.from, to: r.to, name: field.name({ cell: "edge", from: r.from, to: r.to, type: r.type })!, value: r.value }));
+			.map((r) => ({ from: r.from, to: r.to, name: field.name({ cell: "edge", from: r.from, to: r.to, type: r.type, value: r.value })!, value: r.value }));
 		const out: ViewBase = { relations, entities };
 		if (known.length) out.known = known;
 		return out;
@@ -1431,10 +1435,10 @@ export class Simulation {
 	private cardOf(e: Entity, b: FieldView, name: string): Card {
 		const props: { name: string; value: Value }[] = [];
 		for (const [k, v] of Object.entries(e.props)) {
-			const cell: PropAddr = { cell: "prop", entity: e.id, prop: k };
-			if (!b.present(cell)) continue;
+			const state: CellState = { cell: "prop", entity: e.id, prop: k, value: v };
+			if (!b.present(state)) continue;
 			if (!refsWithin(this.def.props?.[k], v, b.known)) continue;
-			props.push({ name: b.name(cell)!, value: v });
+			props.push({ name: b.name(state)!, value: v });
 		}
 		return { id: e.id, name, props };
 	}
@@ -1450,7 +1454,7 @@ export class Simulation {
 		const emit = (e: Entity): void => {
 			if (added.has(e.id)) return;
 			added.add(e.id);
-			out.push(after.visible.has(e.id) ? this.cardOf(e, after, faceAt(after, e.id)) : { id: e.id, name: faceAt(after, e.id) });
+			out.push(after.visible.has(e.id) ? this.cardOf(e, after, faceAt(after, e.id, e)) : { id: e.id, name: faceAt(after, e.id, e) });
 		};
 		for (const e of w.entities) if (after.visible.has(e.id) && !before.visible.has(e.id)) emit(e);
 		for (const e of w.entities) if (after.known.has(e.id) && !before.known.has(e.id)) emit(e);
